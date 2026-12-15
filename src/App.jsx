@@ -860,6 +860,8 @@ function HomeView({ user, equipment, history, onAction, onLogout, onAssign }) {
         {[
           {action:'checkout', icon:'📤', label:'Pobierz sprzęt', sub:'Z magazynu — zeskanuj QR lub wpisz kod'},
           ...(myItems.length>0?[{action:'return', icon:'📥', label:'Zwróć do magazynu', sub:'Twój sprzęt wraca do magazynu'}]:[]),
+          ...(myItems.length>0?[{action:'transfer', icon:'🔁', label:'Przekaż sprzęt', sub:'Kod QR dla kolegi lub wybór z listy'}]:[]),
+          {action:'receive', icon:'📲', label:'Odbierz sprzęt', sub:'Zeskanuj kod kolegi i przejmij jego sprzęt'},
           {action:'catalog', icon:'🔍', label:'Katalog sprzętu', sub:'Zobacz gdzie jest jaki sprzęt'},
           {action:'history', icon:'📋', label:'Historia operacji', sub:`${history.length} ${history.length===1?'operacja':'operacji'}`},
           {action:'feedback', icon:'📝', label:'Zgłoś problem', sub:'Błędy i sugestie trafiają do admina'},
@@ -1041,9 +1043,10 @@ function HistoryView({ history, users, onBack }) {
           {users.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}
         </select>
         <select value={filterType} onChange={e=>setFilterType(e.target.value)} style={selectStyle}>
-          <option value="all">Pobrano i zwrócono</option>
+          <option value="all">Wszystkie operacje</option>
           <option value="checkout">📤 Tylko pobrano</option>
           <option value="return">📥 Tylko zwrócono</option>
+          <option value="transfer">🔁 Tylko przekazano</option>
         </select>
         <button onClick={()=>setSortOrder(o=>o==='desc'?'asc':'desc')} style={{ background:'#1a1a1a', border:'1px solid #2a2a2a', borderRadius:8, padding:'8px 12px', color:'#aaa', fontSize:12, cursor:'pointer', fontFamily:'Barlow,sans-serif', flexShrink:0 }}>
           {sortOrder==='desc'?'↓ Najnowsze':'↑ Najstarsze'}
@@ -1056,12 +1059,16 @@ function HistoryView({ history, users, onBack }) {
           {displayed.map((tx) => {
             const user = users.find(u=>u.id===tx.userId);
             const isCheckout = tx.mode==='checkout';
+            const isTransfer = tx.mode==='transfer';
+            const toName = isTransfer ? (users.find(u=>u.id===tx.items?.[0]?.to)?.name||'?') : '';
+            const mColor = isTransfer?'#A78BFA':isCheckout?'#FBB724':'#22C55E';
+            const mBg = isTransfer?'#1f1a2e':isCheckout?'#2a2210':'#1a2a1a';
             return (
               <div key={tx.dbId||tx.time} className="card" style={{ padding:'12px 14px' }}>
                 <div style={{ display:'flex', alignItems:'center', gap:10, marginBottom:8 }}>
-                  <div style={{ width:32, height:32, borderRadius:8, background:isCheckout?'#2a2210':'#1a2a1a', display:'flex', alignItems:'center', justifyContent:'center', fontSize:16 }}>{isCheckout?'📤':'📥'}</div>
+                  <div style={{ width:32, height:32, borderRadius:8, background:mBg, display:'flex', alignItems:'center', justifyContent:'center', fontSize:16 }}>{isTransfer?'🔁':isCheckout?'📤':'📥'}</div>
                   <div style={{ flex:1 }}>
-                    <span style={{ color:isCheckout?'#FBB724':'#22C55E', fontSize:11, fontWeight:700, textTransform:'uppercase' }}>{isCheckout?'Pobrano':'Zwrócono'}</span>
+                    <span style={{ color:mColor, fontSize:11, fontWeight:700, textTransform:'uppercase' }}>{isTransfer?`Przekazano → ${toName}`:isCheckout?'Pobrano':'Zwrócono'}</span>
                     <div style={{ color:'#ccc', fontSize:13, fontWeight:600, marginTop:2 }}>{user?.name||'Użytkownik'}</div>
                   </div>
                   <div style={{ color:'#666', fontSize:10, fontFamily:'DM Mono,monospace', textAlign:'right' }}>{tx.time}</div>
@@ -1084,6 +1091,189 @@ function HistoryView({ history, users, onBack }) {
   );
 }
 
+
+// ── TransferView — przekazanie: pokazuje kod QR, kolega go skanuje ──────────
+const TRANSFER_TTL = 10*60*1000;
+function TransferView({ user, users, equipment, onBack, onTransfer }) {
+  const myItems = equipment.filter(e => e.location===user.id && !e.assigned_to);
+  const startCount = useRef(myItems.length);
+  const [token, setToken] = useState(() => `TRF:${user.id}:${Date.now()}`);
+  const [left, setLeft] = useState(TRANSFER_TTL);
+  const expiresAt = parseInt(token.split(':').pop(), 10) + TRANSFER_TTL;
+  const [picked, setPicked] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [toName, setToName] = useState('');
+  const others = users.filter(u => u.id!==user.id);
+
+  const confirmPicked = async () => {
+    if (busy || !picked || myItems.length===0) return;
+    setBusy(true);
+    setToName(picked.name);
+    await onTransfer({ fromUserId:user.id, toUserId:picked.id, items:myItems });
+    setBusy(false);
+  };
+
+  useEffect(() => {
+    const t = setInterval(() => setLeft(Math.max(0, expiresAt - Date.now())), 1000);
+    setLeft(Math.max(0, expiresAt - Date.now()));
+    return () => clearInterval(t);
+  }, [expiresAt]);
+
+  const handedOver = startCount.current>0 && myItems.length===0;
+  const mm = String(Math.floor(left/60000)).padStart(1,'0');
+  const ss = String(Math.floor((left%60000)/1000)).padStart(2,'0');
+
+  if (handedOver) return (
+    <div className="fade-in" style={{ padding:'60px 20px', maxWidth:480, margin:'0 auto', textAlign:'center' }}>
+      <div style={{ fontSize:56, marginBottom:16 }}>✅</div>
+      <div style={{ color:'#fff', fontWeight:700, fontSize:20, marginBottom:8 }}>Sprzęt przekazany</div>
+      <div style={{ color:'#888', fontSize:14, marginBottom:28 }}>{toName?`Przekazano: ${toName}`:'Kolega odebrał Twój sprzęt.'}</div>
+      <button className="btn-primary" onClick={onBack}>Wróć do ekranu głównego</button>
+    </div>
+  );
+
+  return (
+    <div className="fade-in" style={{ padding:'16px 20px 40px', maxWidth:480, margin:'0 auto' }}>
+      <div style={{ display:'flex', alignItems:'center', gap:10, marginBottom:16 }}>
+        <button className="btn-ghost" onClick={onBack} style={{ padding:'8px 12px' }}>←</button>
+        <div style={{ color:'#fff', fontWeight:700, fontSize:17 }}>🔁 Przekaż sprzęt</div>
+      </div>
+      {picked ? (
+        <div>
+          <div className="card" style={{ padding:16, marginBottom:16 }}>
+            <div style={{ color:'#888', fontSize:12, marginBottom:4 }}>Przekazujesz</div>
+            <div style={{ color:'#fff', fontWeight:700, fontSize:16, marginBottom:10 }}>{myItems.length} {myItems.length===1?'element':myItems.length<5?'elementy':'elementów'} → {picked.name}</div>
+            {myItems.map(i => (
+              <div key={i.id} style={{ display:'flex', gap:8, fontSize:13, color:'#999', padding:'2px 0' }}>
+                <span>{CATEGORIES[i.cat]?.icon||'📦'}</span><span style={{ flex:1 }}>{i.name}</span>
+                <span style={{ fontFamily:'DM Mono,monospace', fontSize:10, color:'#666' }}>{i.code}</span>
+              </div>
+            ))}
+          </div>
+          <div style={{ color:'#888', fontSize:12, marginBottom:14 }}>Sprzęt od razu pojawi się na koncie {picked.name}. Operacja trafi do historii.</div>
+          <button className="btn-primary" onClick={confirmPicked} disabled={busy||myItems.length===0} style={{ opacity:busy?0.6:1, marginBottom:10 }}>{busy?'Przekazuję...':'🔁 Potwierdź przekazanie'}</button>
+          <button className="btn-ghost" onClick={()=>setPicked(null)} style={{ width:'100%' }}>Wróć</button>
+        </div>
+      ) : (<>
+      <div style={{ color:'#aaa', fontSize:13, marginBottom:14, lineHeight:1.5 }}>
+        Poproś kolegę, aby w swojej aplikacji wybrał <b style={{ color:'#fff' }}>📥 Odbierz sprzęt</b> i zeskanował ten kod.
+      </div>
+      <div style={{ background:'#fff', borderRadius:16, padding:18, display:'flex', flexDirection:'column', alignItems:'center', marginBottom:14, opacity:left===0?0.15:1 }}>
+        <QRCodeSVG value={token} size={240} level="M" includeMargin={false} />
+      </div>
+      {left>0 ? (
+        <div style={{ textAlign:'center', color:'#888', fontSize:13, marginBottom:16 }}>Kod ważny jeszcze {mm}:{ss}</div>
+      ) : (
+        <button className="btn-primary" onClick={()=>setToken(`TRF:${user.id}:${Date.now()}`)} style={{ marginBottom:16 }}>🔄 Wygeneruj nowy kod</button>
+      )}
+      <div className="card" style={{ padding:14 }}>
+        <div style={{ color:'#888', fontSize:12, marginBottom:8 }}>Do przekazania: {myItems.length} {myItems.length===1?'element':myItems.length<5?'elementy':'elementów'}</div>
+        {myItems.map(i => (
+          <div key={i.id} style={{ display:'flex', gap:8, fontSize:13, color:'#999', padding:'2px 0' }}>
+            <span>{CATEGORIES[i.cat]?.icon||'📦'}</span><span style={{ flex:1 }}>{i.name}</span>
+            <span style={{ fontFamily:'DM Mono,monospace', fontSize:10, color:'#666' }}>{i.code}</span>
+          </div>
+        ))}
+        {myItems.length===0 && <div style={{ color:'#555', fontSize:13 }}>Nie masz sprzętu do przekazania</div>}
+      </div>
+      <div style={{ display:'flex', alignItems:'center', gap:10, margin:'22px 0 12px', color:'#666', fontSize:12 }}>
+        <div style={{ flex:1, height:1, background:'#2a2a2a' }} />LUB WYBIERZ OSOBĘ Z LISTY<div style={{ flex:1, height:1, background:'#2a2a2a' }} />
+      </div>
+      <div style={{ display:'flex', flexDirection:'column', gap:8 }}>
+        {others.map(u => (
+          <button key={u.id} onClick={()=>setPicked(u)} className="card" style={{ display:'flex', alignItems:'center', gap:12, padding:'10px 14px', cursor:'pointer', textAlign:'left', width:'100%', color:'#fff', fontFamily:'Barlow,sans-serif' }}>
+            <Avatar user={u} size={34} />
+            <div style={{ flex:1 }}>
+              <div style={{ fontWeight:700, fontSize:14 }}>{u.name}</div>
+              <div style={{ color:'#666', fontSize:12 }}>{u.role}</div>
+            </div>
+            <span style={{ color:'#666' }}>›</span>
+          </button>
+        ))}
+      </div>
+      </>)}
+    </div>
+  );
+}
+
+// ── ReceiveView — odbiór sprzętu przez zeskanowanie kodu kolegi ─────────────
+function ReceiveView({ user, users, equipment, onBack, onTransfer }) {
+  const [scanning, setScanning] = useState(false);
+  const [pending, setPending] = useState(null); // { from, items }
+  const [done, setDone] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleScan = (code) => {
+    const m = /^TRF:(.+):(\d+)$/.exec(code);
+    if (!m) return { ok:false, msg:'To nie jest kod przekazania sprzętu' };
+    const from = users.find(u => u.id.toUpperCase()===m[1]);
+    if (!from) return { ok:false, msg:'Nieznany użytkownik' };
+    if (from.id===user.id) return { ok:false, msg:'To Twój własny kod' };
+    if (Date.now() - parseInt(m[2],10) > TRANSFER_TTL) return { ok:false, msg:'Kod wygasł — poproś o nowy' };
+    const items = equipment.filter(e => e.location===from.id && !e.assigned_to);
+    if (items.length===0) return { ok:false, msg:`${from.name} nie ma sprzętu do przekazania` };
+    setPending({ from, items });
+    setScanning(false);
+    return { ok:true };
+  };
+
+  const confirm = async () => {
+    if (busy || !pending) return;
+    setBusy(true); setError('');
+    try {
+      await onTransfer({ fromUserId:pending.from.id, toUserId:user.id, items:pending.items });
+      setDone({ name:pending.from.name, count:pending.items.length });
+    } catch(e) { setError('Nie udało się zapisać. Spróbuj ponownie.'); }
+    setBusy(false);
+  };
+
+  const plural = (n) => n===1?'element':n<5?'elementy':'elementów';
+
+  if (done) return (
+    <div className="fade-in" style={{ padding:'60px 20px', maxWidth:480, margin:'0 auto', textAlign:'center' }}>
+      <div style={{ fontSize:56, marginBottom:16 }}>✅</div>
+      <div style={{ color:'#fff', fontWeight:700, fontSize:20, marginBottom:8 }}>Odebrano sprzęt</div>
+      <div style={{ color:'#888', fontSize:14, marginBottom:28 }}>{done.count} {plural(done.count)} od: {done.name}</div>
+      <button className="btn-primary" onClick={onBack}>Wróć do ekranu głównego</button>
+    </div>
+  );
+
+  return (
+    <div className="fade-in" style={{ padding:'16px 20px 40px', maxWidth:480, margin:'0 auto' }}>
+      {scanning && <QRScannerModal onScan={handleScan} onClose={()=>setScanning(false)} scannedCount={0} />}
+      <div style={{ display:'flex', alignItems:'center', gap:10, marginBottom:16 }}>
+        <button className="btn-ghost" onClick={onBack} style={{ padding:'8px 12px' }}>←</button>
+        <div style={{ color:'#fff', fontWeight:700, fontSize:17 }}>📥 Odbierz sprzęt</div>
+      </div>
+
+      {!pending && (
+        <div>
+          <div style={{ color:'#aaa', fontSize:13, marginBottom:14, lineHeight:1.5 }}>Kolega wybiera u siebie <b style={{ color:'#fff' }}>🔁 Przekaż sprzęt</b> i pokazuje kod QR. Zeskanuj go tutaj.</div>
+          <button className="btn-scan" onClick={()=>setScanning(true)} style={{ width:'100%', padding:'18px', fontSize:16 }}>📷 Skanuj kod przekazania</button>
+        </div>
+      )}
+
+      {pending && (
+        <div>
+          <div className="card" style={{ padding:16, marginBottom:16 }}>
+            <div style={{ color:'#888', fontSize:12, marginBottom:4 }}>Odbierasz od</div>
+            <div style={{ color:'#fff', fontWeight:700, fontSize:16, marginBottom:10 }}>{pending.from.name} · {pending.items.length} {plural(pending.items.length)}</div>
+            {pending.items.map(i => (
+              <div key={i.id} style={{ display:'flex', gap:8, fontSize:13, color:'#999', padding:'2px 0' }}>
+                <span>{CATEGORIES[i.cat]?.icon||'📦'}</span><span style={{ flex:1 }}>{i.name}</span>
+                <span style={{ fontFamily:'DM Mono,monospace', fontSize:10, color:'#666' }}>{i.code}</span>
+              </div>
+            ))}
+          </div>
+          {error && <div style={{ color:'#F87171', fontSize:13, marginBottom:10 }}>{error}</div>}
+          <button className="btn-primary" onClick={confirm} disabled={busy} style={{ opacity:busy?0.6:1, marginBottom:10 }}>{busy?'Zapisuję...':'✅ Potwierdź odbiór'}</button>
+          <button className="btn-ghost" onClick={()=>setPending(null)} style={{ width:'100%' }}>Anuluj</button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 // ── FeedbackView — formularz zgłoszenia ─────────────────────────────────────
 function FeedbackView({ user, onBack, onSubmit }) {
@@ -1409,6 +1599,14 @@ export default function App() {
     ]);
   };
 
+  const handleTransfer = async ({ fromUserId, toUserId, items }) => {
+    setEquipment(prev => prev.map(e => items.find(c=>c.id===e.id) ? { ...e, location:toUserId } : e));
+    await Promise.all([
+      ...items.map(item => supabase.from('equipment').update({ location:toUserId }).eq('id', item.id)),
+      supabase.from('history').insert({ mode:'transfer', user_id:fromUserId, items:items.map(c=>({id:c.id,code:c.code,name:c.name,cat:c.cat,to:toUserId})), time:now() }),
+    ]);
+  };
+
   const handleSubmitFeedback = async ({ userId, userName, category, description }) => {
     const { data } = await supabase.from('feedback').insert({ user_id:userId, user_name:userName, category, description, status:'new' }).select().single();
     if (data) setFeedbackList(prev => [data, ...prev]);
@@ -1492,6 +1690,8 @@ export default function App() {
       {view==='scan' && currentUser && <ScanView user={currentUser} equipment={equipment} users={users} mode={scanMode} onConfirm={handleConfirm} onBack={()=>setView('home')} />}
       {view==='catalog' && <CatalogView equipment={equipment} users={users} onBack={()=>setView('home')} />}
       {view==='history' && <HistoryView history={history} users={users} onBack={()=>setView('home')} />}
+      {view==='transfer' && currentUser && <TransferView user={currentUser} users={users} equipment={equipment} onBack={()=>setView('home')} onTransfer={handleTransfer} />}
+      {view==='receive' && currentUser && <ReceiveView user={currentUser} users={users} equipment={equipment} onBack={()=>setView('home')} onTransfer={handleTransfer} />}
       {view==='feedback' && currentUser && <FeedbackView user={currentUser} onBack={()=>setView('home')} onSubmit={handleSubmitFeedback} />}
     </div>
   );
